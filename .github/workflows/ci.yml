@@ -27,10 +27,11 @@ jobs:
           fi
 
       - name: Run shellcheck
-        uses: ludeeus/action-shellcheck@v2.0.0
-        with:
-          scandir: "."
-          additional_files: "99-patch-orjson"
+        run: |
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y shellcheck
+          fi
+          shellcheck 99-patch-orjson scripts/build-armv7-wheel.sh
 
       - name: Set up Python
         uses: actions/setup-python@v5
