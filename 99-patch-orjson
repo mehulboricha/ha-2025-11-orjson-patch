@@ -1,0 +1,158 @@
+#!/command/with-contenv sh
+# shellcheck shell=sh
+# Auto-patch stock Home Assistant Container 2025.11 (linux/arm/v7) orjson -> meteorjson.
+# Runs via s6-overlay legacy-cont-init strictly before Home Assistant Core starts.
+
+set -u
+
+# ---------------------------------------------------------------------------
+# Pinned Versions, Checksums, and Configurable Environment Variables
+# ---------------------------------------------------------------------------
+METEORJSON_VERSION="3.13.0"
+METEORJSON_ORJSON_VERSION="0.1.0"
+WHEEL_RELEASE_TAG="v1.0.0"
+
+METEORJSON_WHEEL="meteorjson-${METEORJSON_VERSION}-cp313-cp313-musllinux_1_2_armv7l.whl"
+METEORJSON_ORJSON_WHEEL="meteorjson_orjson-${METEORJSON_ORJSON_VERSION}-py3-none-any.whl"
+
+# Update these digests if a CI release rebuild produces a different reproducible hash.
+METEORJSON_SHA256="6246f2f5ef19e656a45e0925a40bdc810dce743c50657cf163b21a00f6a5e3a0"
+METEORJSON_ORJSON_SHA256="a6fb3a285d6a8388b5aaf9de3ff721acedcb3b195a98c9767f4ede9998e6db40"
+
+ORJSON_PATCH_BASE_URL="${ORJSON_PATCH_BASE_URL:-https://github.com/mehulboricha/ha-2025-11-orjson-patch/releases/download/${WHEEL_RELEASE_TAG}}"
+ORJSON_PATCH_WHEEL_DIR="${ORJSON_PATCH_WHEEL_DIR:-/config/.orjson-patch-wheels}"
+ORJSON_PATCH_CACHE_WHEELS="${ORJSON_PATCH_CACHE_WHEELS:-1}"
+ORJSON_PATCH_STRICT="${ORJSON_PATCH_STRICT:-0}"
+
+PYTHON_BIN="/usr/local/bin/python3"
+UV_BIN="/usr/local/bin/uv"
+PIP_BIN="/usr/local/bin/pip"
+
+log() {
+    printf '[orjson-patch] %s\n' "$1"
+}
+
+fail_or_continue() {
+    log "WARNING: $1"
+    if [ "${ORJSON_PATCH_STRICT}" = "1" ]; then
+        log "ERROR: ORJSON_PATCH_STRICT=1 is set; aborting container startup."
+        exit 1
+    fi
+    log "Continuing startup unpatched (set ORJSON_PATCH_STRICT=1 to fail closed)."
+    exit 0
+}
+
+verify_sha256() {
+    expected_hash="$1"
+    target_file="$2"
+    printf '%s  %s\n' "${expected_hash}" "${target_file}" | sha256sum -c - >/dev/null 2>&1
+}
+
+download_file() {
+    src_url="$1"
+    dest_file="$2"
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --connect-timeout 15 --max-time 120 -o "${dest_file}" "${src_url}"
+    elif command -v wget >/dev/null 2>&1; then
+        wget -q -T 30 -O "${dest_file}" "${src_url}"
+    else
+        return 1
+    fi
+}
+
+# 1. Fast idempotent check (<1s on normal container restarts)
+if "${PYTHON_BIN}" -c 'import orjson, meteorjson; assert orjson is meteorjson' >/dev/null 2>&1; then
+    log "Already patched (orjson -> meteorjson ${METEORJSON_VERSION})"
+    exit 0
+fi
+
+# 2. Sanity check target architecture
+arch="$(uname -m 2>/dev/null || echo unknown)"
+if [ "${arch}" != "armv7l" ]; then
+    fail_or_continue "Expected armv7l architecture, detected '${arch}'; skipping armv7l wheel install."
+fi
+
+TMP_DIR="$(mktemp -d /tmp/orjson-patch.XXXXXX 2>/dev/null || true)"
+if [ -z "${TMP_DIR}" ] || [ ! -d "${TMP_DIR}" ]; then
+    fail_or_continue "Unable to create temporary working directory."
+fi
+trap 'rm -rf "${TMP_DIR}"' EXIT INT TERM
+
+resolve_wheel() {
+    wheel_name="$1"
+    expected_sha="$2"
+    out_var_path=""
+
+    cached_path="${ORJSON_PATCH_WHEEL_DIR}/${wheel_name}"
+    if [ -f "${cached_path}" ]; then
+        if verify_sha256 "${expected_sha}" "${cached_path}"; then
+            log "Using verified local wheel: ${cached_path}" >&2
+            out_var_path="${cached_path}"
+            printf '%s' "${out_var_path}"
+            return 0
+        fi
+        log "ERROR: SHA-256 mismatch on local wheel ${cached_path}" >&2
+        return 1
+    fi
+
+    dl_path="${TMP_DIR}/${wheel_name}"
+    dl_url="${ORJSON_PATCH_BASE_URL%/}/${wheel_name}"
+    log "Downloading ${wheel_name} from ${dl_url}..." >&2
+    if ! download_file "${dl_url}" "${dl_path}"; then
+        log "ERROR: Failed to download ${dl_url}" >&2
+        return 1
+    fi
+
+    if ! verify_sha256 "${expected_sha}" "${dl_path}"; then
+        log "ERROR: SHA-256 verification failed for downloaded ${wheel_name}" >&2
+        rm -f "${dl_path}"
+        return 1
+    fi
+    log "Verified SHA-256 for ${wheel_name}" >&2
+
+    if [ "${ORJSON_PATCH_CACHE_WHEELS}" = "1" ]; then
+        if mkdir -p "${ORJSON_PATCH_WHEEL_DIR}" 2>/dev/null && [ -w "${ORJSON_PATCH_WHEEL_DIR}" ]; then
+            if cp "${dl_path}" "${cached_path}.tmp" 2>/dev/null && mv -f "${cached_path}.tmp" "${cached_path}" 2>/dev/null; then
+                log "Cached verified wheel to ${cached_path}" >&2
+            else
+                rm -f "${cached_path}.tmp" 2>/dev/null || true
+            fi
+        fi
+    fi
+
+    out_var_path="${dl_path}"
+    printf '%s' "${out_var_path}"
+    return 0
+}
+
+# 3. Resolve & SHA-256 verify both wheels before touching Python packages
+METEORJSON_WHL_PATH="$(resolve_wheel "${METEORJSON_WHEEL}" "${METEORJSON_SHA256}")" || \
+    fail_or_continue "Could not obtain and verify ${METEORJSON_WHEEL}."
+
+COMPAT_WHL_PATH="$(resolve_wheel "${METEORJSON_ORJSON_WHEEL}" "${METEORJSON_ORJSON_SHA256}")" || \
+    fail_or_continue "Could not obtain and verify ${METEORJSON_ORJSON_WHEEL}."
+
+# 4. Install strictly offline from verified local wheels (--no-deps --no-index)
+log "Installing ${METEORJSON_WHEEL} and ${METEORJSON_ORJSON_WHEEL}..."
+if [ -x "${UV_BIN}" ]; then
+    if ! "${UV_BIN}" pip install --system --no-deps --no-index "${METEORJSON_WHL_PATH}" "${COMPAT_WHL_PATH}"; then
+        log "uv pip install failed; attempting pip fallback..."
+        if ! "${PIP_BIN}" install --no-deps --no-index --no-cache-dir "${METEORJSON_WHL_PATH}" "${COMPAT_WHL_PATH}"; then
+            fail_or_continue "Wheel installation failed with both uv and pip."
+        fi
+    fi
+elif [ -x "${PIP_BIN}" ]; then
+    if ! "${PIP_BIN}" install --no-deps --no-index --no-cache-dir "${METEORJSON_WHL_PATH}" "${COMPAT_WHL_PATH}"; then
+        fail_or_continue "Wheel installation failed with pip."
+    fi
+else
+    fail_or_continue "Neither uv nor pip found in container."
+fi
+
+# 5. Post-install self-check
+if ! "${PYTHON_BIN}" -c 'import orjson, meteorjson; assert orjson is meteorjson' >/dev/null 2>&1; then
+    fail_or_continue "Post-install self-check failed (orjson is not meteorjson)."
+fi
+
+log "Successfully patched orjson -> meteorjson ${METEORJSON_VERSION}"
+exit 0
