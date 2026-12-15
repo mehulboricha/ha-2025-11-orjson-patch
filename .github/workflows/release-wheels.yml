@@ -1,0 +1,107 @@
+name: Build and Release Wheels
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  build-and-verify:
+    name: Build armv7l wheel and verify on HA 2025.11
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up QEMU (arm)
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build armv7l meteorjson wheel and bundle SHA256SUMS
+        run: |
+          ./scripts/build-armv7-wheel.sh
+          cat dist/SHA256SUMS
+
+      - name: Verify freshly built wheel on stock HA 2025.11 (linux/arm/v7)
+        run: |
+          mkdir -p /tmp/ha-ci-config
+          docker run --rm \
+            --platform linux/arm/v7 \
+            --entrypoint /bin/sh \
+            -v "${PWD}/dist:/wheels:ro" \
+            -v "${PWD}/scripts/verify_patch.py:/verify_patch.py:ro" \
+            -v /tmp/ha-ci-config:/config \
+            ghcr.io/home-assistant/home-assistant:2025.11 \
+            -c '
+              set -eu
+              /usr/local/bin/uv pip install --system --no-deps --no-index /wheels/*.whl
+              /usr/local/bin/python3 /verify_patch.py
+            '
+
+      - name: Verify s6-overlay 99-patch-orjson hook against built wheels
+        run: |
+          built_sha="$(awk '/meteorjson-3\.13\.0-.*armv7l\.whl/{print $1}' dist/SHA256SUMS)"
+          pinned_sha="$(sed -n 's/^METEORJSON_SHA256="\([^"]*\)"/\1/p' 99-patch-orjson)"
+          if [ "${built_sha}" != "${pinned_sha}" ]; then
+            echo "::warning::Built wheel SHA-256 (${built_sha}) differs from METEORJSON_SHA256 in 99-patch-orjson (${pinned_sha}). Update 99-patch-orjson with the release SHA-256."
+            sed "s/^METEORJSON_SHA256=.*/METEORJSON_SHA256=\"${built_sha}\"/" 99-patch-orjson > /tmp/99-patch-orjson-ci
+            chmod +x /tmp/99-patch-orjson-ci
+            PATCH_SCRIPT="/tmp/99-patch-orjson-ci"
+          else
+            PATCH_SCRIPT="${PWD}/99-patch-orjson"
+          fi
+
+          mkdir -p /tmp/ha-s6-ci/.orjson-patch-wheels
+          cp dist/*.whl /tmp/ha-s6-ci/.orjson-patch-wheels/
+          docker run -d \
+            --name ha-ci-s6 \
+            --platform linux/arm/v7 \
+            -e ORJSON_PATCH_STRICT=1 \
+            -v /tmp/ha-s6-ci:/config \
+            -v "${PATCH_SCRIPT}:/etc/cont-init.d/99-patch-orjson:ro" \
+            -v "${PWD}/scripts/verify_patch.py:/verify_patch.py:ro" \
+            ghcr.io/home-assistant/home-assistant:2025.11
+
+          for i in $(seq 1 45); do
+            if grep -q "Home Assistant initialized" /tmp/ha-s6-ci/home-assistant.log 2>/dev/null; then
+              echo "HA initialized after $((i * 2))s"
+              break
+            fi
+            sleep 2
+          done
+
+          docker logs ha-ci-s6
+          docker exec ha-ci-s6 /usr/local/bin/python3 /verify_patch.py
+          docker rm -f ha-ci-s6
+
+      - name: Attest build provenance
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: "dist/*.whl"
+
+      - name: Upload wheel artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: armv7l-wheels
+          path: dist/*
+
+      - name: Publish GitHub Release assets
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/meteorjson-3.13.0-cp313-cp313-musllinux_1_2_armv7l.whl
+            dist/meteorjson_orjson-0.1.0-py3-none-any.whl
+            dist/SHA256SUMS

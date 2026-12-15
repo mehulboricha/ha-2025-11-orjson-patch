@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint scripts and check hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check executable permission and LF line endings on 99-patch-orjson
+        run: |
+          test -x 99-patch-orjson
+          test -x scripts/build-armv7-wheel.sh
+          if grep -q $'\r' 99-patch-orjson scripts/build-armv7-wheel.sh scripts/verify_patch.py; then
+            echo "ERROR: CRLF line endings detected" >&2
+            exit 1
+          fi
+
+      - name: Run shellcheck
+        uses: ludeeus/action-shellcheck@v2.0.0
+        with:
+          scandir: "."
+          additional_files: "99-patch-orjson"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Syntax check and lint Python files
+        run: |
+          python3 -m py_compile scripts/verify_patch.py
+          pip install --no-cache-dir ruff
+          ruff check scripts/verify_patch.py
