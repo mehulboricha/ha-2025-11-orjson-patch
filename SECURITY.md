@@ -14,8 +14,8 @@ Key integrity guarantees:
 
 ## Important Runtime Caveats
 
-- Home Assistant `2025.11` is end-of-life on 32-bit ARM. Trail of Bits commits to maintaining `meteorjson` through **May 31, 2027**, making this a practical security bridge rather than a permanent substitute for migrating to 64-bit hardware.
-- Keep legacy Home Assistant `2025.11` instances off the public internet; restrict access to your LAN, Tailscale, or WireGuard.
+- Home Assistant `2025.11` is end-of-life on 32-bit ARM (`aiohttp 3.13.2`, Core, Frontend, and Alpine libraries receive no upstream patches). Trail of Bits commits to maintaining `meteorjson` through **May 31, 2027**, making this a practical security bridge rather than a permanent substitute for migrating to 64-bit hardware.
+- Do not expose legacy Home Assistant `2025.11` instances directly to the public internet; restrict access to your LAN, Tailscale, WireGuard, or an authenticating edge such as Cloudflare Tunnel with mTLS client certificates.
 
 ## Reporting a Vulnerability
 

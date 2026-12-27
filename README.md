@@ -100,7 +100,13 @@ docker exec homeassistant /usr/local/bin/python3 -c 'import orjson, meteorjson; 
 
 ### Full Verification Suite
 
-Run [`scripts/verify_patch.py`](scripts/verify_patch.py) inside the running container:
+Run [`scripts/verify_patch.py`](scripts/verify_patch.py) inside the running container (no repo clone required):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/mehulboricha/ha-2025-11-orjson-patch/main/scripts/verify_patch.py | docker exec -i homeassistant /usr/local/bin/python3 -
+```
+
+Or if you have cloned the repository locally:
 
 ```sh
 docker exec -i homeassistant /usr/local/bin/python3 - < scripts/verify_patch.py
@@ -167,11 +173,23 @@ To revert to completely stock `home-assistant:2025.11`:
 - **Home Assistant UI Security Banner:** Home Assistant's UI security alert checks the Core version string (`<= 2026.12.1`) and will remain visible even after `orjson` is patched.
 - **Nabu Casa Home Assistant Link:** Remote access restrictions for vulnerable Core versions are enforced server-side by Core version; this patch fixes the underlying `orjson` CVEs locally but does not re-enable blocked Nabu Casa services.
 - **Support Horizon:** Trail of Bits commits to maintaining `meteorjson` through **May 31, 2027**. Treat this patch as a practical security bridge for legacy 32-bit ARM hardware, not a permanent alternative to migrating to 64-bit hardware.
-- **Network Exposure:** Do not expose legacy `2025.11` Home Assistant instances directly to the public internet. Keep access restricted to your LAN, Tailscale, or WireGuard.
+- **Network Exposure:** `home-assistant:2025.11` freezes `aiohttp` (`3.13.2`), Core, Frontend, and Alpine system libraries at late-2025 versions. Do not expose `2025.11` directly to the public internet—keep access behind **LAN / Tailscale / WireGuard**, or an authenticating edge such as **Cloudflare Tunnel with mTLS client certificates** (natively supported by the Home Assistant Companion App).
 
 ---
 
 ## Troubleshooting / FAQ
+
+<details>
+<summary><strong>Docker created an empty directory named <code>99-patch-orjson</code> / <code>Is a directory</code> error</strong></summary>
+
+If `docker compose up -d` ran before `99-patch-orjson` existed on the host, Docker auto-created an empty directory. Remove it, download the script, and recreate:
+```sh
+rm -rf 99-patch-orjson
+curl -fsSL https://raw.githubusercontent.com/mehulboricha/ha-2025-11-orjson-patch/main/99-patch-orjson -o 99-patch-orjson
+chmod +x 99-patch-orjson
+docker compose up -d --force-recreate
+```
+</details>
 
 <details>
 <summary><strong>Container fails with <code>Permission denied</code> on <code>/etc/cont-init.d/99-patch-orjson</code></strong></summary>
