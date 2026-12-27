@@ -1,7 +1,7 @@
 > [!WARNING]
 > **Superseded by [`ha-2025-11-lts`](https://github.com/mehulboricha/ha-2025-11-lts)**
 >
-> This repository has been consolidated into **[`ha-2025-11-lts`](https://github.com/mehulboricha/ha-2025-11-lts)**, which includes this exact `orjson` → `meteorjson` `3.13.0` patch alongside Alpine `3.22.x` security updates, backported Home Assistant Core CVE fixes (`CVE-2026-64824`, `CVE-2026-64825`, `CVE-2026-91129`), and `async-upnp-client` SSDP/UPnP SSRF protection (`CVE-2026-91131`, `CVE-2026-75515`).
+> This repository has been consolidated into **[`ha-2025-11-lts`](https://github.com/mehulboricha/ha-2025-11-lts)**, which includes this exact `orjson` → `meteorjson` `3.13.0` patch alongside Alpine `3.22.x` security updates, `aiohttp 3.13.4`, backported Home Assistant Core CVE fixes (`CVE-2026-64824`, `CVE-2026-64825`, `CVE-2026-91129`), `async-upnp-client` SSDP/UPnP SSRF protection (`CVE-2026-91131`, `CVE-2026-75515`), and the `LG webOS TV` (`2026.12.3`) fix.
 >
 > Existing `/config/.orjson-patch-wheels` caches are automatically reused—see the [Migration Guide](https://github.com/mehulboricha/ha-2025-11-lts#migrating-from-ha-2025-11-orjson-patch).
 
